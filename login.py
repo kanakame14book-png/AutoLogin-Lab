@@ -20,24 +20,26 @@ TARGET_SSIDS = [
     "Buffalo-6810-WPA3"
 ]  
 login_url = "https://nwauth.yamanashi.ac.jp:8443/www/AuthLogin.html"
-# =================
+
 
 def get_current_ssid():
     """現在接続しているWi-Fiの名前（SSID）を取得する関数"""
     try:
-        result = subprocess.check_output(['netsh', 'wlan', 'show', 'interfaces'], encoding='cp932')
+        result = subprocess.check_output(
+            ['netsh', 'wlan', 'show', 'interfaces'],
+            encoding='cp932',
+            errors='ignore'
+            )
         for line in result.split('\n'):
             if " SSID" in line and "BSSID" not in line:
                 return line.split(':')[1].strip()
-    except Exception:
+    except Exception as e:
+        print(f"wifi取得エラー:{e}")
         return None
     return None
 
 # --- メイン処理 ---
 current_ssid = get_current_ssid()
-
-# === ここも変更 ===
-# == ではなく in を使うことで「リストの中に含まれているか」を判定するよ
 if current_ssid in TARGET_SSIDS:
     print(f"対象のWi-Fi ({current_ssid}) です。ログイン処理を開始します。")
     
