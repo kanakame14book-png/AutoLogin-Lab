@@ -101,15 +101,17 @@ current_ssid = get_current_ssid()
 
 if current_ssid in TARGET_SSIDS:
     
-    # 記録上は今日ログイン済みになっているかのチェック
+    # 1. 一番最初に、現在インターネットにすでにつながっているかを確認する
+    if is_internet_connected():
+        print(f"対象のWi-Fi ({current_ssid}) ですが、すでにインターネットに接続されています。処理を終了します。")
+        update_last_run(current_ssid)  # 念のため記録だけ今日の時間で更新しておく
+        exit()
+        
+    # 2. ネットにつながっていない場合、記録上は今日ログイン済みになっているかをチェックする
     if not should_run_today(current_ssid):
-        # 記録上はOKでも、何かの拍子でネットが切れていたら再度ログインを回す
-        if is_internet_connected():
-            print(f"対象のWi-Fi ({current_ssid}) ですが、本日はすでにログイン済みのためスキップします。")
-            exit()
-        else:
-            print("本日はログイン済みと記録されていますが、インターネットに繋がっていません。再度ログインを試みます。")
+        print("本日はログイン済みと記録されていますが、インターネットに繋がっていません。再度ログインを試みます。")
 
+    # 3. ログイン処理を開始する
     print(f"対象のWi-Fi ({current_ssid}) です。ログイン処理を開始します。")
     
     for attempt in range(1, MAX_RETRIES + 1):
@@ -132,26 +134,22 @@ if current_ssid in TARGET_SSIDS:
             password_field.send_keys(my_password)
             password_field.send_keys(Keys.RETURN)
 
-            # ログイン処理が完了してから、通信が安定するまで少し待つ
             time.sleep(5)
             
-            # ここで本当にインターネットに出られるようになったか最終確認
             if is_internet_connected():
                 print("インターネット接続を確認しました！ログイン成功です。")
                 update_last_run(current_ssid)
-                break  # 成功したのでループを抜け出して終了する
+                break
             else:
                 print("ログイン処理は完了しましたが、インターネットに繋がっていません。")
 
         except Exception as e:
-            # ソケットエラーなどが出た場合はここでキャッチされる
             print(f"処理中にエラーが発生しました: {e}")
 
         finally:
             if driver:
                 driver.quit()
 
-        # 失敗した場合、最後の試行でなければ10秒待ってからリトライする
         if attempt < MAX_RETRIES:
             print("10秒後に再試行します...")
             time.sleep(10)
