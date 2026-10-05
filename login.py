@@ -119,6 +119,7 @@ if current_ssid in TARGET_SSIDS:
         
         options = webdriver.EdgeOptions()
         options.add_argument('--headless')
+        options.add_argument('--ignore-certificate-errors')
         driver = None
 
         try:
