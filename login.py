@@ -1,8 +1,12 @@
 import os
 import sys
+import ssl
 import subprocess
 import json
+import http.cookiejar
+import urllib.parse
 import urllib.request
+from html.parser import HTMLParser
 from pathlib import Path
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
@@ -27,6 +31,34 @@ TARGET_SSIDS = [
 login_url = "https://nwauth.yamanashi.ac.jp:8443/www/AuthLogin.html"
 LOG_FILE = BASE_DIR / "last_run.json"
 MAX_RETRIES = 3  # 最大やり直し回数
+
+
+class LoginFormParser(HTMLParser):
+    """AuthLogin.html 内の <form> と <input> を自動解析するパーサー"""
+    def __init__(self):
+        super().__init__()
+        self.in_form = False
+        self.form_found = False
+        self.form_action = ""
+        self.form_method = "POST"
+        self.inputs = []
+
+    def handle_starttag(self, tag, attrs):
+        attr_dict = dict(attrs)
+        tag_lower = tag.lower()
+
+        if tag_lower == "form" and not self.form_found:
+            self.in_form = True
+            self.form_found = True
+            self.form_action = attr_dict.get("action", "")
+            self.form_method = attr_dict.get("method", "POST").upper()
+        elif tag_lower in ("input", "button") and (self.in_form or not self.form_found):
+            self.inputs.append(attr_dict)
+
+    def handle_endtag(self, tag):
+        if tag.lower() == "form" and self.in_form:
+            self.in_form = False
+
 
 def get_current_ssid():
     try:
@@ -109,6 +141,119 @@ def wait_for_internet(timeout_seconds=10):
             return True
     return False
 
+def login_via_http(user_id, password):
+    """ブラウザを使わず、HTTPリクエスト(POST)で直接ログインを試みる"""
+    ssl_context = ssl._create_unverified_context()
+    cookie_jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ssl_context),
+        urllib.request.HTTPCookieProcessor(cookie_jar)
+    )
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Referer": login_url,
+    }
+
+    try:
+        req = urllib.request.Request(login_url, headers=headers)
+        with opener.open(req, timeout=10) as resp:
+            page_url = resp.geturl()
+            html = resp.read().decode("utf-8", errors="replace")
+
+        parser = LoginFormParser()
+        parser.feed(html)
+
+        payload = {}
+        user_key = "name"
+        pass_key = "pass"
+
+        for inp in parser.inputs:
+            inp_type = inp.get("type", "text").lower()
+            inp_name = inp.get("name")
+            inp_id = inp.get("id", "")
+            inp_val = inp.get("value", "")
+
+            if inp_type in ("reset", "button", "image"):
+                continue
+
+            if inp_id == "name" or inp_name == "name":
+                user_key = inp_name or "name"
+            elif inp_id == "pass" or inp_name == "pass" or inp_type == "password":
+                pass_key = inp_name or "pass"
+            elif inp_name and inp_name not in payload:
+                payload[inp_name] = inp_val
+
+        payload[user_key] = user_id
+        payload[pass_key] = password
+
+        # フォームのactionから送信先URLを決定（見つからない場合はAPRESIA標準CGI等も候補にする）
+        candidate_urls = []
+        if parser.form_found and parser.form_action:
+            candidate_urls.append(urllib.parse.urljoin(page_url, parser.form_action))
+        default_cgi = urllib.parse.urljoin(login_url, "/cgi-bin/adeflogin.cgi")
+        if default_cgi not in candidate_urls:
+            candidate_urls.append(default_cgi)
+        if page_url not in candidate_urls:
+            candidate_urls.append(page_url)
+
+        for post_url in candidate_urls:
+            try:
+                post_Payload = dict(payload)
+                if "adeflogin.cgi" in post_url and "action" not in post_Payload:
+                    post_Payload["action"] = "login"
+
+                data = urllib.parse.urlencode(post_Payload).encode("utf-8")
+                post_headers = {
+                    **headers,
+                    "Content-Type": "application/x-www-form-urlencoded",
+                }
+                post_req = urllib.request.Request(post_url, data=data, headers=post_headers, method="POST")
+                with opener.open(post_req, timeout=10) as _:
+                    pass
+
+                if wait_for_internet(timeout_seconds=5):
+                    return True
+            except Exception as e:
+                print(f"HTTP POST送信エラー ({post_url}): {e}")
+
+    except Exception as e:
+        print(f"HTTP直接ログイン中にエラーが発生しました: {e}")
+
+    return False
+
+def login_via_selenium(user_id, password):
+    """フォールバック用: Selenium (Edge) を使用してログインを試みる"""
+    options = webdriver.EdgeOptions()
+    options.add_argument('--headless=new')
+    options.add_argument('--ignore-certificate-errors')
+    driver = None
+
+    try:
+        driver = webdriver.Edge(options=options)
+        driver.set_page_load_timeout(15)
+        driver.get(login_url)
+
+        wait = WebDriverWait(driver, 10)
+        
+        username_field = wait.until(EC.element_to_be_clickable((By.ID, "name")))
+        username_field.clear()
+        username_field.send_keys(user_id)
+
+        password_field = wait.until(EC.element_to_be_clickable((By.ID, "pass")))
+        password_field.clear()
+        password_field.send_keys(password)
+        password_field.send_keys(Keys.RETURN)
+
+        if wait_for_internet(timeout_seconds=10):
+            return True
+    except Exception as e:
+        print(f"Selenium処理中にエラーが発生しました: {e}")
+    finally:
+        if driver:
+            driver.quit()
+
+    return False
+
 def main():
     # --- メイン処理 ---
     current_ssid = get_current_ssid()
@@ -136,41 +281,20 @@ def main():
     
     for attempt in range(1, MAX_RETRIES + 1):
         print(f"\n--- ログイン試行 {attempt} 回目 ---")
-        
-        options = webdriver.EdgeOptions()
-        options.add_argument('--headless=new')
-        options.add_argument('--ignore-certificate-errors')
-        driver = None
 
-        try:
-            driver = webdriver.Edge(options=options)
-            driver.set_page_load_timeout(15)
-            driver.get(login_url)
+        print("[1/2] 直接通信 (HTTP POST) でログインを試みます...")
+        if login_via_http(my_id, my_password):
+            print("インターネット接続を確認しました！ログイン成功です。(HTTP POST)")
+            update_last_run(current_ssid)
+            break
 
-            wait = WebDriverWait(driver, 10)
-            
-            username_field = wait.until(EC.element_to_be_clickable((By.ID, "name")))
-            username_field.clear()
-            username_field.send_keys(my_id)
+        print("直接通信では接続を確認できなかったため、[2/2] ブラウザ (Selenium) でログインを試みます...")
+        if login_via_selenium(my_id, my_password):
+            print("インターネット接続を確認しました！ログイン成功です。(Selenium)")
+            update_last_run(current_ssid)
+            break
 
-            password_field = wait.until(EC.element_to_be_clickable((By.ID, "pass")))
-            password_field.clear()
-            password_field.send_keys(my_password)
-            password_field.send_keys(Keys.RETURN)
-
-            if wait_for_internet(timeout_seconds=10):
-                print("インターネット接続を確認しました！ログイン成功です。")
-                update_last_run(current_ssid)
-                break
-            else:
-                print("ログイン処理は完了しましたが、インターネットに繋がっていません。")
-
-        except Exception as e:
-            print(f"処理中にエラーが発生しました: {e}")
-
-        finally:
-            if driver:
-                driver.quit()
+        print("ログイン処理は完了しましたが、インターネットに繋がっていません。")
 
         if attempt < MAX_RETRIES:
             print("10秒後に再試行します...")
