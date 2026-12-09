@@ -1,3 +1,6 @@
 .venv/
 .env
 last_run.json
+__pycache__/
+*.pyc
+.vscode/
