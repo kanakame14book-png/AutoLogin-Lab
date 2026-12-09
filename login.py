@@ -1,6 +1,7 @@
 import os
 import sys
 import ssl
+import time
 import subprocess
 import json
 import http.cookiejar
@@ -10,27 +11,25 @@ from html.parser import HTMLParser
 from pathlib import Path
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
-from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
-import time
 
 BASE_DIR = Path(__file__).resolve().parent
-load_dotenv(BASE_DIR / ".env")
-
-my_id = os.getenv("WIFI_ID")
-my_password = os.getenv("WIFI_PASSWORD")
-
-TARGET_SSIDS = [
+TARGET_SSIDS = frozenset({
     "Buffalo-5G-6810",
     "Buffalo-2G-6810",
-    "Buffalo-6810-WPA3"
-]  
-login_url = "https://nwauth.yamanashi.ac.jp:8443/www/AuthLogin.html"
+    "Buffalo-6810-WPA3",
+})
+LOGIN_URL = "https://nwauth.yamanashi.ac.jp:8443/www/AuthLogin.html"
 LOG_FILE = BASE_DIR / "last_run.json"
 MAX_RETRIES = 3  # 最大やり直し回数
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """リダイレクトを追跡しないハンドラ（キャプティブポータル判定の高速化用）"""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
 
 
 class LoginFormParser(HTMLParser):
@@ -63,13 +62,14 @@ class LoginFormParser(HTMLParser):
 def get_current_ssid():
     try:
         result = subprocess.check_output(
-            ['netsh', 'wlan', 'show', 'interfaces'], 
-            encoding='cp932',
-            errors='ignore'
+            ["netsh", "wlan", "show", "interfaces"],
+            encoding="cp932",
+            errors="ignore",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        for line in result.split('\n'):
+        for line in result.split("\n"):
             if " SSID" in line and "BSSID" not in line:
-                parts = line.split(':', 1)
+                parts = line.split(":", 1)
                 if len(parts) > 1:
                     return parts[1].strip()
     except Exception as e:
@@ -77,69 +77,78 @@ def get_current_ssid():
         return None
     return None
 
-def is_internet_connected():
+
+def is_internet_connected(timeout=3.0):
     """インターネットに実際に繋がっているかを確認する関数"""
     try:
-        # ログイン前だとこの通信が遮断されたりログイン画面に転送されたりする
-        with urllib.request.urlopen('http://www.gstatic.com/generate_204', timeout=5) as response:
-            # 204というステータスが返ってくれば、無事にネットに出られている証拠
-            if response.getcode() == 204:
-                return True
+        # リダイレクトを追わず、204が返るかだけで即判定する
+        with _NO_REDIRECT_OPENER.open("http://www.gstatic.com/generate_204", timeout=timeout) as response:
+            return response.getcode() == 204
     except Exception:
-        pass
-    return False
+        return False
+
 
 def should_run_today(ssid):
     if not LOG_FILE.exists():
         return True
-        
+
     now = datetime.now()
-    
     if now.hour < 4:
         border_time = (now - timedelta(days=1)).replace(hour=4, minute=0, second=0, microsecond=0)
     else:
         border_time = now.replace(hour=4, minute=0, second=0, microsecond=0)
-        
+
     try:
         with open(LOG_FILE, "r", encoding="utf-8") as f:
             log_data = json.load(f)
-            
+
         if ssid not in log_data:
             return True
-            
+
         last_run_time = datetime.fromisoformat(log_data[ssid])
         if last_run_time >= border_time:
             return False
     except Exception:
         pass
-        
+
     return True
+
 
 def update_last_run(ssid):
     log_data = {}
-    
+
     if LOG_FILE.exists():
         try:
             with open(LOG_FILE, "r", encoding="utf-8") as f:
                 log_data = json.load(f)
         except Exception:
             pass
-            
+
     log_data[ssid] = datetime.now().isoformat()
-    
+
     try:
         with open(LOG_FILE, "w", encoding="utf-8") as f:
             json.dump(log_data, f, indent=4)
     except Exception as e:
         print(f"ログ記録エラー: {e}")
 
-def wait_for_internet(timeout_seconds=10):
+
+def wait_for_internet(timeout_seconds=10.0, interval=0.5):
     """ログイン送信後、インターネット接続が確立されるまで最大timeout_seconds秒ポーリングする"""
-    for _ in range(timeout_seconds):
-        time.sleep(1)
-        if is_internet_connected():
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+
+        if is_internet_connected(timeout=min(2.0, remaining)):
             return True
-    return False
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(interval, remaining))
+
 
 def login_via_http(user_id, password):
     """ブラウザを使わず、HTTPリクエスト(POST)で直接ログインを試みる"""
@@ -147,18 +156,22 @@ def login_via_http(user_id, password):
     cookie_jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(
         urllib.request.HTTPSHandler(context=ssl_context),
-        urllib.request.HTTPCookieProcessor(cookie_jar)
+        urllib.request.HTTPCookieProcessor(cookie_jar),
     )
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Referer": login_url,
+        "Referer": LOGIN_URL,
     }
 
     try:
-        req = urllib.request.Request(login_url, headers=headers)
+        req = urllib.request.Request(LOGIN_URL, headers=headers)
         with opener.open(req, timeout=10) as resp:
             page_url = resp.geturl()
             html = resp.read().decode("utf-8", errors="replace")
+
+        # 取得時点で既に認証成功ページへ遷移していれば即確認して終了
+        if "login-success-page" in page_url and is_internet_connected():
+            return True
 
         parser = LoginFormParser()
         parser.feed(html)
@@ -186,23 +199,25 @@ def login_via_http(user_id, password):
         payload[user_key] = user_id
         payload[pass_key] = password
 
-        # フォームのactionから送信先URLを決定（見つからない場合はAPRESIA標準CGI等も候補にする）
-        candidate_urls = []
+        # フォームのactionが取得できた場合はそれを優先し、未取得時のみ既定CGI等を試す
+        default_cgi = urllib.parse.urljoin(LOGIN_URL, "/cgi-bin/adeflogin.cgi")
         if parser.form_found and parser.form_action:
-            candidate_urls.append(urllib.parse.urljoin(page_url, parser.form_action))
-        default_cgi = urllib.parse.urljoin(login_url, "/cgi-bin/adeflogin.cgi")
-        if default_cgi not in candidate_urls:
-            candidate_urls.append(default_cgi)
-        if page_url not in candidate_urls:
-            candidate_urls.append(page_url)
+            action_url = urllib.parse.urljoin(page_url, parser.form_action)
+            candidate_urls = [action_url]
+            if action_url == page_url and default_cgi != action_url:
+                candidate_urls.append(default_cgi)
+        else:
+            candidate_urls = [default_cgi]
+            if page_url != default_cgi:
+                candidate_urls.append(page_url)
 
         for post_url in candidate_urls:
             try:
-                post_Payload = dict(payload)
-                if "adeflogin.cgi" in post_url and "action" not in post_Payload:
-                    post_Payload["action"] = "login"
+                post_payload = dict(payload)
+                if "adeflogin.cgi" in post_url and "action" not in post_payload:
+                    post_payload["action"] = "login"
 
-                data = urllib.parse.urlencode(post_Payload).encode("utf-8")
+                data = urllib.parse.urlencode(post_payload).encode("utf-8")
                 post_headers = {
                     **headers,
                     "Content-Type": "application/x-www-form-urlencoded",
@@ -211,7 +226,7 @@ def login_via_http(user_id, password):
                 with opener.open(post_req, timeout=10) as _:
                     pass
 
-                if wait_for_internet(timeout_seconds=5):
+                if wait_for_internet(timeout_seconds=5.0):
                     return True
             except Exception as e:
                 print(f"HTTP POST送信エラー ({post_url}): {e}")
@@ -221,20 +236,28 @@ def login_via_http(user_id, password):
 
     return False
 
+
 def login_via_selenium(user_id, password):
     """フォールバック用: Selenium (Edge) を使用してログインを試みる"""
+    # 通常時は使わないため、必要になった時だけ遅延インポートする
+    from selenium import webdriver
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.common.keys import Keys
+    from selenium.webdriver.support.ui import WebDriverWait
+    from selenium.webdriver.support import expected_conditions as EC
+
     options = webdriver.EdgeOptions()
-    options.add_argument('--headless=new')
-    options.add_argument('--ignore-certificate-errors')
+    options.add_argument("--headless=new")
+    options.add_argument("--ignore-certificate-errors")
     driver = None
 
     try:
         driver = webdriver.Edge(options=options)
         driver.set_page_load_timeout(15)
-        driver.get(login_url)
+        driver.get(LOGIN_URL)
 
         wait = WebDriverWait(driver, 10)
-        
+
         username_field = wait.until(EC.element_to_be_clickable((By.ID, "name")))
         username_field.clear()
         username_field.send_keys(user_id)
@@ -244,7 +267,7 @@ def login_via_selenium(user_id, password):
         password_field.send_keys(password)
         password_field.send_keys(Keys.RETURN)
 
-        if wait_for_internet(timeout_seconds=10):
+        if wait_for_internet(timeout_seconds=10.0):
             return True
     except Exception as e:
         print(f"Selenium処理中にエラーが発生しました: {e}")
@@ -254,8 +277,12 @@ def login_via_selenium(user_id, password):
 
     return False
 
+
 def main():
-    # --- メイン処理 ---
+    load_dotenv(BASE_DIR / ".env")
+    my_id = os.getenv("WIFI_ID")
+    my_password = os.getenv("WIFI_PASSWORD")
+
     current_ssid = get_current_ssid()
 
     if current_ssid not in TARGET_SSIDS:
@@ -278,7 +305,7 @@ def main():
 
     # 3. ログイン処理を開始する
     print(f"対象のWi-Fi ({current_ssid}) です。ログイン処理を開始します。")
-    
+
     for attempt in range(1, MAX_RETRIES + 1):
         print(f"\n--- ログイン試行 {attempt} 回目 ---")
 
@@ -302,6 +329,7 @@ def main():
     else:
         print("\n規定の回数リトライしましたが、インターネットに接続できませんでした。")
         sys.exit(1)
+
 
 if __name__ == "__main__":
     main()
