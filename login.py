@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import ssl
 import time
@@ -10,7 +11,6 @@ import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 from datetime import datetime, timedelta
-from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent
 TARGET_SSIDS = frozenset({
@@ -21,6 +21,31 @@ TARGET_SSIDS = frozenset({
 LOGIN_URL = "https://nwauth.yamanashi.ac.jp:8443/www/AuthLogin.html"
 LOG_FILE = BASE_DIR / "last_run.json"
 MAX_RETRIES = 3  # 最大やり直し回数
+
+
+def load_env_file(env_path):
+    """外部ライブラリを使わずに .env ファイルを読み込む"""
+    if not env_path.exists():
+        return
+
+    with open(env_path, "r", encoding="utf-8-sig") as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+                quote = value[0]
+                value = value[1:-1]
+                if quote == '"':
+                    value = re.sub(r'\\(["\\])', r"\1", value)
+
+            if key:
+                os.environ.setdefault(key, value)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -151,7 +176,7 @@ def wait_for_internet(timeout_seconds=10.0, interval=0.5):
 
 
 def login_via_http(user_id, password):
-    """ブラウザを使わず、HTTPリクエスト(POST)で直接ログインを試みる"""
+    """HTTPリクエスト(POST)で直接ログインを試みる"""
     ssl_context = ssl._create_unverified_context()
     cookie_jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(
@@ -237,49 +262,8 @@ def login_via_http(user_id, password):
     return False
 
 
-def login_via_selenium(user_id, password):
-    """フォールバック用: Selenium (Edge) を使用してログインを試みる"""
-    # 通常時は使わないため、必要になった時だけ遅延インポートする
-    from selenium import webdriver
-    from selenium.webdriver.common.by import By
-    from selenium.webdriver.common.keys import Keys
-    from selenium.webdriver.support.ui import WebDriverWait
-    from selenium.webdriver.support import expected_conditions as EC
-
-    options = webdriver.EdgeOptions()
-    options.add_argument("--headless=new")
-    options.add_argument("--ignore-certificate-errors")
-    driver = None
-
-    try:
-        driver = webdriver.Edge(options=options)
-        driver.set_page_load_timeout(15)
-        driver.get(LOGIN_URL)
-
-        wait = WebDriverWait(driver, 10)
-
-        username_field = wait.until(EC.element_to_be_clickable((By.ID, "name")))
-        username_field.clear()
-        username_field.send_keys(user_id)
-
-        password_field = wait.until(EC.element_to_be_clickable((By.ID, "pass")))
-        password_field.clear()
-        password_field.send_keys(password)
-        password_field.send_keys(Keys.RETURN)
-
-        if wait_for_internet(timeout_seconds=10.0):
-            return True
-    except Exception as e:
-        print(f"Selenium処理中にエラーが発生しました: {e}")
-    finally:
-        if driver:
-            driver.quit()
-
-    return False
-
-
 def main():
-    load_dotenv(BASE_DIR / ".env")
+    load_env_file(BASE_DIR / ".env")
     my_id = os.getenv("WIFI_ID")
     my_password = os.getenv("WIFI_PASSWORD")
 
@@ -309,15 +293,8 @@ def main():
     for attempt in range(1, MAX_RETRIES + 1):
         print(f"\n--- ログイン試行 {attempt} 回目 ---")
 
-        print("[1/2] 直接通信 (HTTP POST) でログインを試みます...")
         if login_via_http(my_id, my_password):
-            print("インターネット接続を確認しました！ログイン成功です。(HTTP POST)")
-            update_last_run(current_ssid)
-            break
-
-        print("直接通信では接続を確認できなかったため、[2/2] ブラウザ (Selenium) でログインを試みます...")
-        if login_via_selenium(my_id, my_password):
-            print("インターネット接続を確認しました！ログイン成功です。(Selenium)")
+            print("インターネット接続を確認しました！ログイン成功です。")
             update_last_run(current_ssid)
             break
 

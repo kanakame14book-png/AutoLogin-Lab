@@ -7,12 +7,8 @@ $ErrorActionPreference = "Stop"
 
 $TaskName = "AutoLogin-for-Lab"
 $ScriptDir = $PSScriptRoot
-$VenvDir = Join-Path $ScriptDir ".venv"
-$VenvPython = Join-Path $VenvDir "Scripts\python.exe"
-$VenvPythonW = Join-Path $VenvDir "Scripts\pythonw.exe"
 $LoginScript = Join-Path $ScriptDir "login.py"
 $EnvFile = Join-Path $ScriptDir ".env"
-$ReqFile = Join-Path $ScriptDir "requirements.txt"
 
 function Write-Section($text) {
     Write-Host ""
@@ -35,7 +31,16 @@ function Find-Python {
         try {
             $out = & $c.Cmd @($c.Args + @("--version")) 2>&1
             if ($LASTEXITCODE -eq 0 -and ($out -join " ") -match "Python 3\.") {
-                return $c
+                $exePath = (& $c.Cmd @($c.Args + @("-c", "import sys; print(sys.executable)")) 2>$null | Select-Object -First 1).Trim()
+                if ($exePath -and (Test-Path $exePath)) {
+                    $pythonDir = Split-Path -Parent $exePath
+                    $pythonW = Join-Path $pythonDir "pythonw.exe"
+                    return @{
+                        Version = ($out -join " ").Trim()
+                        PythonExe = $exePath
+                        PythonWExe = if (Test-Path $pythonW) { $pythonW } else { $exePath }
+                    }
+                }
             }
         } catch {
             # ignore
@@ -68,11 +73,12 @@ if ($Uninstall) {
 }
 
 Write-Section "AutoLogin-for-Lab セットアップ"
-Write-Host "研究室Wi-Fiの自動ログイン環境を構築し、タスクスケジューラへ登録します。"
+Write-Host "研究室Wi-Fiの自動ログインを設定し、タスクスケジューラへ登録します。"
+Write-Host "（外部パッケージ不要のため、オフライン環境でもセットアップできます）"
 
 # 1. Python チェック
 Write-Host ""
-Write-Host "[1/4] Python を確認しています..." -ForegroundColor White
+Write-Host "[1/3] Python を確認しています..." -ForegroundColor White
 $python = Find-Python
 if (-not $python) {
     Write-Host "エラー: Python 3 が見つかりませんでした。" -ForegroundColor Red
@@ -81,46 +87,11 @@ if (-not $python) {
     Write-Host "※インストール時に 'Add python.exe to PATH' にチェックを入れてください。"
     exit 1
 }
-$pyVer = & $python.Cmd @($python.Args + @("--version")) 2>&1
-Write-Host "検出: $pyVer" -ForegroundColor Green
+Write-Host "検出: $($python.Version) ($($python.PythonExe))" -ForegroundColor Green
 
-# 2. 仮想環境と依存パッケージのセットアップ
+# 2. .env の作成
 Write-Host ""
-Write-Host "[2/4] 仮想環境 (.venv) と必要パッケージを準備しています..." -ForegroundColor White
-$venvValid = $false
-if (Test-Path $VenvPython) {
-    try {
-        & $VenvPython --version *> $null
-        if ($LASTEXITCODE -eq 0) {
-            $venvValid = $true
-        }
-    } catch {
-        $venvValid = $false
-    }
-}
-
-if (-not $venvValid) {
-    if (Test-Path $VenvDir) {
-        Write-Host "既存の仮想環境を作り直しています..." -ForegroundColor Yellow
-        Remove-Item -Path $VenvDir -Recurse -Force
-    }
-    & $python.Cmd @($python.Args + @("-m", "venv", $VenvDir))
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "エラー: 仮想環境の作成に失敗しました。" -ForegroundColor Red
-        exit 1
-    }
-}
-
-& $VenvPython -m pip install -r $ReqFile
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "エラー: パッケージのインストールに失敗しました。インターネットに接続されているか確認してください。" -ForegroundColor Red
-    exit 1
-}
-Write-Host "パッケージの準備が完了しました。" -ForegroundColor Green
-
-# 3. .env の作成
-Write-Host ""
-Write-Host "[3/4] 認証情報 (.env) を設定しています..." -ForegroundColor White
+Write-Host "[2/3] 認証情報 (.env) を設定しています..." -ForegroundColor White
 $writeEnv = $true
 if (Test-Path $EnvFile) {
     $ans = Read-Host "すでに .env ファイルが存在します。ID・パスワードを再設定しますか？ (y/N)"
@@ -156,15 +127,15 @@ if ($writeEnv) {
     Write-Host ".env を保存しました。" -ForegroundColor Green
 }
 
-# 4. タスクスケジューラへの登録
+# 3. タスクスケジューラへの登録
 Write-Host ""
-Write-Host "[4/4] タスクスケジューラに登録しています..." -ForegroundColor White
+Write-Host "[3/3] タスクスケジューラに登録しています..." -ForegroundColor White
 Write-Host "  トリガー1: Wi-Fi 接続時（接続完了5秒後）"
 Write-Host "  トリガー2: 毎日 朝 4:05（電源OFF/スリープ中だった場合は次回起動時に自動実行）"
 
 $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $escUser = [System.Security.SecurityElement]::Escape($currentUser)
-$escCmd = [System.Security.SecurityElement]::Escape($VenvPythonW)
+$escCmd = [System.Security.SecurityElement]::Escape($python.PythonWExe)
 $escArg = [System.Security.SecurityElement]::Escape('"' + $LoginScript + '"')
 $escDir = [System.Security.SecurityElement]::Escape($ScriptDir)
 
@@ -233,7 +204,7 @@ $runTest = Read-Host "今すぐ動作確認テストを実行しますか？ (Y/
 if ($runTest -notmatch "^[nN]$") {
     Write-Host ""
     Write-Host "--- テスト実行開始 ---" -ForegroundColor Cyan
-    & $VenvPython $LoginScript
+    & $python.PythonExe $LoginScript
     Write-Host "--- テスト実行終了 ---" -ForegroundColor Cyan
 }
 
