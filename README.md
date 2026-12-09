@@ -1,7 +1,7 @@
 # AutoLogin-for-Lab
 
-研究室のWi-Fi（山梨大学ネットワーク認証）に自動でログインするための Windows 用スクリプトです。  
-**Python 標準ライブラリのみで動作**（外部パッケージ・ブラウザ不要）し、Wi-Fi に接続したタイミングと、毎日朝 4 時を過ぎたタイミングで自動実行されます。
+研究室のWi-Fi（山梨大学ネットワーク認証）に自動でログインするための Windows 用ツールです。  
+**Windows 標準機能（PowerShell）のみで動作**するため、Python などの追加ソフトのインストールは一切不要です。
 
 ## 対象 SSID
 
@@ -13,15 +13,12 @@
 
 ## 動作環境
 
-- Windows 10 / 11
-- Python 3.10 以降（未導入の場合は [Python公式サイト](https://www.python.org/downloads/windows/) からインストールし、**「Add python.exe to PATH」** にチェックを入れてください）
-- 追加ライブラリのインストール（`pip install`）は不要です
+- Windows 10 / 11（追加インストール不要）
 
-## かんたんセットアップ（おすすめ）
+## かんたんセットアップ（約10秒）
 
-1. このリポジトリをダウンロードします
-   - Git を使う場合: `git clone https://github.com/kanakame14book-png/AutoLogin-Lab.git`
-   - Git を使わない場合: 右上の **Code → Download ZIP** からダウンロードして、任意のフォルダ（例: `C:\Users\<ユーザー名>\AutoLogin-for-Lab`）に展開します
+1. このページ右上の **Code → Download ZIP** からダウンロードし、任意のフォルダ（例: `C:\Users\<ユーザー名>\AutoLogin-for-Lab`）に展開します  
+   ※Git を使う場合: `git clone https://github.com/kanakame14book-png/AutoLogin-Lab.git`
 2. フォルダ内の **`setup.bat`** をダブルクリックします
 3. 画面の指示に従って、大学ネットワーク認証の **ID** と **パスワード** を入力します
 4. 自動で `.env` の作成とタスクスケジューラへの登録が完了します（オフライン環境でもセットアップ可能です）
@@ -35,19 +32,7 @@
 
 - **トリガー 1**: Wi-Fi 接続時（イベント `Microsoft-Windows-WLAN-AutoConfig/Operational` ID `8001`、5秒遅延）
 - **トリガー 2**: 毎日 朝 4:05（電源オフ・スリープ中だった場合も、次に起動したタイミングで自動実行）
-- バッテリー駆動中でも動作し、実行時に黒いウィンドウは表示されません（`pythonw.exe` 使用）
-
-## 手動セットアップ（自分で設定したい場合）
-
-```powershell
-Copy-Item .env.example .env
-```
-
-`.env` を開いて `WIFI_ID` と `WIFI_PASSWORD` を自分のものに書き換えたあと、動作確認します。
-
-```powershell
-python login.py
-```
+- バッテリー駆動中でも動作し、バックグラウンドで実行されるため黒いウィンドウは表示されません
 
 ## パスワード変更・アンインストール
 
@@ -60,8 +45,12 @@ python login.py
 Windows 11 では「位置情報サービス」がオフだと `netsh` で Wi-Fi の SSID を取得できない仕様があります。  
 **設定 → プライバシーとセキュリティ → 位置情報** で「位置情報サービス」および「デスクトップ アプリに位置情報へのアクセスを許可する」をオンにしてください。
 
-### ログインに失敗する
-手動で `python login.py` を実行して表示されるメッセージ（ID/パスワード誤り、タイムアウト等）を確認してください。
+### 手動で動作確認したい場合
+フォルダ内で PowerShell またはコマンドプロンプトを開き、以下を実行すると詳細なログを確認できます。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\login.ps1
+```
 
 ## セキュリティ上の注意
 
